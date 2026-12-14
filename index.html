@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#4338ca" />
+  <meta name="description" content="영어 초보를 위한 OPIc 최단 합격 학습 앱: 맞춤 전략 추천, 만능 문법·문장, 단계별 말하기 녹음 훈련, 실전 모의고사" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="OPIc 합격" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <title>OPIc 최단 합격 스터디 — 만능 문법·답변·말하기 트레이닝</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+KR:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="header-inner">
+        <div class="brand">
+          <span class="brand-badge">OPIc 합격</span>
+          <div class="brand-text">
+            <h1>OPIc 최단 합격 스터디</h1>
+            <p class="brand-sub">맞춤 전략 추천 · 만능 문법·문장 · 쉐도잉·녹음 · 실전 시뮬레이터</p>
+          </div>
+        </div>
+        <div class="header-stats">
+          <button type="button" class="stat-pill stat-pill-dday" id="dday-badge" title="시험일 설정 / 오늘의 학습">
+            <span class="stat-label">시험</span>
+            <strong class="stat-value" id="header-dday">설정</strong>
+          </button>
+          <div class="stat-pill" id="overall-progress-badge" title="전체 학습 진도">
+            <span class="stat-label">진도율</span>
+            <strong class="stat-value" id="header-progress-pct">0%</strong>
+          </div>
+          <div class="stat-pill" id="mastered-count-badge" title="암기 완료 패턴">
+            <span class="stat-label">암기</span>
+            <strong class="stat-value" id="header-mastered-count">0개</strong>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Persistent Situation Customizer Bar -->
+    <section class="customizer-bar is-collapsed" id="situation-customizer" aria-label="내 상황 맞춤 설정">
+      <div class="customizer-inner">
+        <div class="customizer-title">
+          <span class="customizer-icon" aria-hidden="true">🎯</span>
+          <span>내 상황 맞춤 설정</span>
+          <small class="customizer-hint">선택 즉시 모든 만능패턴이 내 상황에 맞게 자동 변환됩니다</small>
+          <button type="button" class="customizer-toggle" id="customizer-toggle" aria-expanded="false" aria-controls="customizer-controls">
+            <span id="customizer-summary"></span> <span class="customizer-toggle-act">✏️ 변경</span>
+          </button>
+        </div>
+        <div class="customizer-controls" id="customizer-controls">
+          <label class="control-group">
+            <span class="control-label">신분</span>
+            <select id="profile-status" data-profile-key="status">
+              <option value="worker">직장인</option>
+              <option value="student">대학생</option>
+              <option value="jobseeker">취준생</option>
+            </select>
+          </label>
+          <label class="control-group">
+            <span class="control-label">거주</span>
+            <select id="profile-living" data-profile-key="living">
+              <option value="alone">혼자 자취</option>
+              <option value="family">가족과 거주</option>
+              <option value="dorm">기숙사</option>
+            </select>
+          </label>
+          <label class="control-group">
+            <span class="control-label">핵심 취미</span>
+            <select id="profile-hobby" data-profile-key="hobby">
+              <option value="music_cafe">음악·카페</option>
+              <option value="movie_netflix">영화·넷플릭스</option>
+              <option value="park_walk">공원·산책</option>
+              <option value="travel_food">여행·맛집</option>
+            </select>
+          </label>
+          <label class="control-group">
+            <span class="control-label">목표 등급</span>
+            <select id="profile-target" data-profile-key="target">
+              <option value="IM2">IM2</option>
+              <option value="IM3" selected>IM3</option>
+              <option value="IH">IH</option>
+            </select>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Navigation Tabs -->
+    <nav class="main-nav" id="main-nav" role="tablist" aria-label="학습 메뉴">
+      <div class="nav-inner">
+        <button type="button" class="nav-tab is-active" role="tab" id="tab-home" data-tab="home" aria-selected="true" aria-controls="panel-home">
+          <span class="tab-icon" aria-hidden="true">🏠</span>
+          <span class="tab-text">오늘의 학습</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="tab-cram" data-tab="cram" aria-selected="false" aria-controls="panel-cram">
+          <span class="tab-icon" aria-hidden="true">⚡</span>
+          <span class="tab-text">10분 출제유형</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="tab-killer" data-tab="killer" aria-selected="false" aria-controls="panel-killer">
+          <span class="tab-icon" aria-hidden="true">🔥</span>
+          <span class="tab-text">만능 문법·문장</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="tab-bank" data-tab="bank" aria-selected="false" aria-controls="panel-bank">
+          <span class="tab-icon" aria-hidden="true">🧩</span>
+          <span class="tab-text">만능답변 질문은행</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="tab-speak" data-tab="speak" aria-selected="false" aria-controls="panel-speak">
+          <span class="tab-icon" aria-hidden="true">🎙️</span>
+          <span class="tab-text">말하기 트레이닝</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="tab-practice" data-tab="practice" aria-selected="false" aria-controls="panel-practice">
+          <span class="tab-icon" aria-hidden="true">🎧</span>
+          <span class="tab-text">실전 시뮬레이터</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="tab-roadmap" data-tab="roadmap" aria-selected="false" aria-controls="panel-roadmap">
+          <span class="tab-icon" aria-hidden="true">📅</span>
+          <span class="tab-text">2주 로드맵</span>
+        </button>
+      </div>
+    </nav>
+
+    <!-- Main Content Area -->
+    <main class="main-content" id="main-content">
+      <section class="tab-panel is-active" id="panel-home" role="tabpanel" aria-labelledby="tab-home">
+        <div class="panel-loading">불러오는 중입니다...</div>
+      </section>
+      <section class="tab-panel" id="panel-cram" role="tabpanel" aria-labelledby="tab-cram" hidden>
+        <div class="panel-loading">불러오는 중입니다...</div>
+      </section>
+      <section class="tab-panel" id="panel-killer" role="tabpanel" aria-labelledby="tab-killer" hidden>
+        <div class="panel-loading">불러오는 중입니다...</div>
+      </section>
+      <section class="tab-panel" id="panel-bank" role="tabpanel" aria-labelledby="tab-bank" hidden>
+        <div class="panel-loading">불러오는 중입니다...</div>
+      </section>
+      <section class="tab-panel" id="panel-speak" role="tabpanel" aria-labelledby="tab-speak" hidden>
+        <div class="panel-loading">불러오는 중입니다...</div>
+      </section>
+      <section class="tab-panel" id="panel-practice" role="tabpanel" aria-labelledby="tab-practice" hidden>
+        <div class="panel-loading">불러오는 중입니다...</div>
+      </section>
+      <section class="tab-panel" id="panel-roadmap" role="tabpanel" aria-labelledby="tab-roadmap" hidden>
+        <div class="panel-loading">불러오는 중입니다...</div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <p>OPIc Self-Study Hub · 모든 학습 진도와 맞춤 설정은 이 브라우저에 자동 저장됩니다. · 비공식 학습 도구이며 실제 시험 문항·채점과 다를 수 있습니다.</p>
+    </footer>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <!-- Scripts (Order Matters) -->
+  <script src="js/opic-data.js"></script>
+  <script src="js/opic-killer-data.js"></script>
+  <script src="js/speech-engine.js"></script>
+  <script src="js/views-guide.js"></script>
+  <script src="js/views-practice.js"></script>
+  <script src="js/views-killer.js"></script>
+  <script src="js/app.js"></script>
+  <script>
+    // 웹앱 설치·오프라인 지원 (https 또는 localhost에서만 동작, 파일로 열면 건너뜀)
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('sw.js').catch(function () {});
+      });
+    }
+  </script>
+</body>
+</html>
