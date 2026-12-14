@@ -1358,6 +1358,34 @@
     if (CONTRACTIONS[w]) return CONTRACTIONS[w].split(' ');
     return [w];
   }
+  // 음성 인식이 자주 잘못 받아 적는 이름·단어는 같은 말로 인정한다 (예: Eva → Iva, Ava, Ever)
+  var SOUND_ALIKE = {
+    eva: ['iva', 'ava', 'ever', 'eve', 'evah', 'ebba', 'eba', 'ivah', 'ayva', 'evas', 'either', 'ivan'],
+    okay: ['ok'],
+    gonna: ['going'],
+    wanna: ['want'],
+    cafe: ['café', 'cafes', 'caffe'],
+    hi: ['hey', 'high'],
+    yeah: ['yes', 'ya']
+  };
+  function editDistance(a, b) {
+    if (Math.abs(a.length - b.length) > 1) return 2;
+    var prev = [], cur, i, j;
+    for (j = 0; j <= b.length; j++) prev.push(j);
+    for (i = 1; i <= a.length; i++) {
+      cur = [i];
+      for (j = 1; j <= b.length; j++) cur.push(Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)));
+      prev = cur;
+    }
+    return prev[b.length];
+  }
+  function sameWord(m, sp) {
+    if (m === sp) return true;
+    if (SOUND_ALIKE[m] && SOUND_ALIKE[m].indexOf(sp) >= 0) return true;
+    // 긴 단어는 한 글자 정도 틀리게 받아 적어도 인정 (발음 차이·인식 오류)
+    return m.length >= 5 && sp.length >= 4 && editDistance(m, sp) <= 1;
+  }
+
   function compareSpeech(modelText, spokenText) {
     var displayWords = modelText.split(/\s+/).filter(Boolean);
     var model = [];
@@ -1373,14 +1401,14 @@
     for (var i = 0; i <= n; i++) { dp.push(new Array(m + 1).fill(0)); }
     for (var a = n - 1; a >= 0; a--) {
       for (var b = m - 1; b >= 0; b--) {
-        dp[a][b] = model[a] === spoken[b] ? dp[a + 1][b + 1] + 1 : Math.max(dp[a + 1][b], dp[a][b + 1]);
+        dp[a][b] = sameWord(model[a], spoken[b]) ? dp[a + 1][b + 1] + 1 : Math.max(dp[a + 1][b], dp[a][b + 1]);
       }
     }
     var hit = new Array(n).fill(false);
     var x = 0;
     var y = 0;
     while (x < n && y < m) {
-      if (model[x] === spoken[y]) { hit[x] = true; x++; y++; }
+      if (sameWord(model[x], spoken[y])) { hit[x] = true; x++; y++; }
       else if (dp[x + 1][y] >= dp[x][y + 1]) x++;
       else y++;
     }
@@ -2115,7 +2143,16 @@
       else if (kx === 'auto-start') runAutoShadow();
       else if (kx === 'auto-stop') { stopAll(); speakState.autoRunning = false; speakState.current = -1; renderSpeak(); }
       else if (kx === 'rec-start') startRecording('record');
-      else if (kx === 'step-rec') startRecording('steps');
+      else if (kx === 'step-rec') {
+        // '다시 녹음'은 방금 채점한 바로 그 부분을 다시 연습한다 (통과해서 진도가 넘어갔어도)
+        var lastRes = speakState.stepResult;
+        if (lastRes && lastRes.qid === q.id && lastRes.stage === currentStage(q.id)) {
+          var progR = stepProg(q.id).unit[lastRes.stage] || 0;
+          speakState.viewIdx = lastRes.idx < progR ? lastRes.idx : null;
+          speakState.stepStage = lastRes.stage;
+        }
+        startRecording('steps');
+      }
       else if (kx === 'step-listen' || kx === 'step-listen-slow') {
         if (isRecordingNow()) return;
         stopAll();
