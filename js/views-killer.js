@@ -313,6 +313,15 @@
   }
 
   function renderBackup() {
+    if (isArtifact()) {
+      var c = global.OPIC_CLOUD;
+      var offline = c && c.state === 'offline';
+      return '<div class="card kx-backup"><div class="card-title"><span>☁️ 학습 기록 자동 저장</span><span class="badge badge-neutral" id="kx-cloud-status">' + esc(c ? c.label() : '') + '</span></div>' +
+        (offline
+          ? '<p class="kx-muted">Claude 저장 공간에 연결하지 못해 지금은 이 브라우저에만 저장돼요. claude.ai에 로그인한 상태에서 이 페이지를 다시 열어 주세요.</p>'
+          : '<p class="kx-muted">학습 기록이 내 Claude 계정에 자동으로 저장돼요. 휴대폰·PC 어디서든 같은 계정으로 이 페이지를 열면 이어서 공부할 수 있어요. 내 기록은 나만 볼 수 있어요.</p>') +
+        '</div>';
+    }
     var link = speakState.syncLink;
     return '<div class="card kx-backup"><div class="card-title"><span>🔗 다른 기기로 학습 기록 옮기기</span></div>' +
       '<p class="kx-muted">기록은 이 기기에만 저장돼요. 휴대폰 ↔ PC로 옮길 때 아래 버튼 하나만 누르면 돼요. 가입이나 로그인은 필요 없어요.</p>' +
@@ -611,7 +620,9 @@
     if (btn) btn.hidden = false;
   });
 
+  function isArtifact() { return global.OPIC_ENV === 'artifact'; }
   function renderMobileTips() {
+    if (isArtifact()) return ''; // claude.ai 안에서는 홈 화면 설치·오프라인 안내가 맞지 않음
     var ua = (global.navigator && global.navigator.userAgent) || '';
     var ios = /iPhone|iPad|iPod/i.test(ua);
     var standalone = (global.matchMedia && global.matchMedia('(display-mode: standalone)').matches) || global.navigator.standalone;
@@ -1923,6 +1934,7 @@
   }
   // 브라우저가 기억하는 마이크 권한 상태 (granted / prompt / denied)
   function watchMicPermission() {
+    if (isArtifact()) return; // 받아쓰기 권한은 Claude가 직접 묻는다
     try {
       if (!global.navigator.permissions || !global.navigator.permissions.query) return;
       global.navigator.permissions.query({ name: 'microphone' }).then(function (ps) {
@@ -1944,6 +1956,11 @@
     var ios = /iPhone|iPad|iPod/i.test(ua);
     var blocked = speakState.micBlocked || speakState.micPerm === 'denied' || speakState.srError === 'not-allowed' || speakState.srError === 'service-not-allowed';
     var html = '';
+    if (blocked && isArtifact()) {
+      return '<div class="kx-mic-help is-blocked"><strong>🎤 받아쓰기(마이크)를 쓸 수 없어요</strong>' +
+        '<p>Claude가 마이크 사용을 물었을 때 거절했거나, 지금 쓰는 곳에서 받아쓰기를 지원하지 않아요.</p>' +
+        '<ol><li>휴대폰은 <b>Claude 앱이 아니라 Chrome 브라우저</b>에서 claude.ai에 로그인해 이 페이지를 여세요.</li><li>녹음 버튼을 다시 누르고, 마이크를 물으면 <b>허용</b>을 누르세요.</li></ol></div>';
+    }
     if (blocked) {
       html += '<div class="kx-mic-help is-blocked"><strong>🎤 마이크가 막혀 있어요</strong>' +
         '<p>허용 창을 한 번 놓치거나 \'허용 안 함\'을 누르면 브라우저가 그 결정을 기억해서, 앱이 다시 물어볼 수 없어요. 아래처럼 직접 풀어 주세요.</p>' +
@@ -1953,6 +1970,7 @@
         '<p class="kx-small">⚠️ 권한을 다시 허용해도 <b>새로고침을 해야</b> 음성 인식이 다시 동작해요.</p>' +
         '<button type="button" class="btn btn-primary btn-sm" data-kx="reload">🔄 새로고침</button></div>';
     }
+    if (isArtifact()) return html;
     if (openedAsFile()) {
       html += '<div class="kx-mic-help"><strong>💡 녹음할 때마다 허용 창이 뜨나요?</strong>' +
         '<p>지금은 앱을 <b>파일로 직접</b> 열어서, 브라우저가 마이크 허용을 기억하지 못해요. 그래서 매번 다시 묻습니다.</p>' +
@@ -2036,7 +2054,8 @@
         abortForPermission();
       });
     }
-    if (wasPlaying) global.setTimeout(begin, 350);
+    // claude.ai 받아쓰기는 버튼을 누른 그 순간에 시작해야 해서 기다리지 않는다
+    if (wasPlaying && !isArtifact()) global.setTimeout(begin, 350);
     else begin();
   }
 
