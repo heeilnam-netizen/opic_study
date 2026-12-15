@@ -222,20 +222,113 @@
     reader.onload = function () {
       var obj;
       try { obj = JSON.parse(String(reader.result)); } catch (e) { toast('⚠️ 백업 파일을 읽을 수 없어요. 이 앱에서 내보낸 .json 파일인지 확인하세요.'); return; }
-      if (!obj || obj.app !== 'opic-self-study' || !obj.data) { toast('⚠️ 이 앱의 백업 파일이 아니에요.'); return; }
-      if (!global.confirm('지금 기기의 학습 기록을 백업 파일(' + String(obj.exportedAt || '').slice(0, 10) + ') 내용으로 바꿀까요?')) return;
-      BACKUP_KEYS.forEach(function (k) { if (obj.data[k]) global.localStorage.setItem(k, JSON.stringify(obj.data[k])); });
+      if (!applyBackupObject(obj, false)) return;
       toast('✅ 학습 기록을 불러왔어요. 화면을 새로 고칩니다.');
       global.setTimeout(function () { global.location.reload(); }, 800);
     };
     reader.readAsText(file);
   }
+  // ===== 링크로 기록 옮기기 (계정·서버 없이) =====
+  // 기록을 압축해서 링크 뒤(#sync=…)에 담는다. '#' 뒤 내용은 인터넷으로 전송되지 않고 받은 기기에서만 읽힌다.
+  function collectBackup() {
+    var dataOut = {};
+    BACKUP_KEYS.forEach(function (k) { try { var v = global.localStorage.getItem(k); if (v) dataOut[k] = JSON.parse(v); } catch (e) { /* ignore */ } });
+    return { app: 'opic-self-study', version: 1, exportedAt: new Date().toISOString(), data: dataOut };
+  }
+  function b64urlFromBytes(bytes) {
+    var bin = '';
+    for (var i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function bytesFromB64url(str) {
+    var b = str.replace(/-/g, '+').replace(/_/g, '/');
+    while (b.length % 4) b += '=';
+    var bin = atob(b);
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function streamBytes(bytes, stream) {
+    return new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer().then(function (ab) { return new Uint8Array(ab); });
+  }
+  function encodeSync(obj) {
+    var raw = new TextEncoder().encode(JSON.stringify(obj));
+    if (global.CompressionStream) {
+      return streamBytes(raw, new global.CompressionStream('deflate-raw')).then(function (z) { return 'z' + b64urlFromBytes(z); });
+    }
+    return Promise.resolve('j' + b64urlFromBytes(raw));
+  }
+  function decodeSync(code) {
+    var kind = code.charAt(0);
+    var bytes = bytesFromB64url(code.slice(1));
+    var p = kind === 'z'
+      ? (global.DecompressionStream ? streamBytes(bytes, new global.DecompressionStream('deflate-raw')) : Promise.reject(new Error('이 브라우저는 압축 링크를 풀 수 없어요')))
+      : Promise.resolve(bytes);
+    return p.then(function (b) { return JSON.parse(new TextDecoder().decode(b)); });
+  }
+  function syncUrl(code) {
+    return global.location.origin + global.location.pathname + '#sync=' + code;
+  }
+  function shareSyncLink() {
+    encodeSync(collectBackup()).then(function (code) {
+      var url = syncUrl(code);
+      speakState.syncLink = url;
+      var openedShare = false;
+      if (global.navigator.share && /^https?:/.test(global.location.protocol)) {
+        openedShare = true;
+        global.navigator.share({ title: 'OPIc 학습 기록', text: '이 링크를 다른 기기에서 열면 OPIc 학습 기록이 옮겨져요.', url: url }).catch(function () { /* 취소 */ });
+      }
+      if (global.navigator.clipboard && global.navigator.clipboard.writeText) {
+        global.navigator.clipboard.writeText(url).then(function () { if (!openedShare) toast('🔗 링크를 복사했어요. 카카오톡 \'나에게 보내기\'에 붙여넣고, 다른 기기에서 그 링크를 여세요.'); }).catch(function () { /* ignore */ });
+      }
+      renderHome();
+      var box = doc.getElementById('kx-sync-link');
+      if (box && box.scrollIntoView) box.scrollIntoView({ block: 'center' });
+    }).catch(function () { toast('⚠️ 링크를 만들지 못했어요. 아래 파일 내보내기를 사용해 주세요.'); });
+  }
+  function applyBackupObject(obj, fromLink) {
+    if (!obj || obj.app !== 'opic-self-study' || !obj.data) { toast('⚠️ 이 앱의 학습 기록이 아니에요.'); return false; }
+    var k = obj.data.opic_killer_v1 || {};
+    var a = obj.data.opic_self_study_v1 || {};
+    var mastered = a.progress && a.progress.masteredQuestionIds ? a.progress.masteredQuestionIds.length : 0;
+    var msg = (fromLink ? '링크로 받은 ' : '') + '학습 기록(' + String(obj.exportedAt || '').slice(0, 10) + ' 저장 · 암기 완료 ' + mastered + '문항 · 학습 ' + ((k.studyDays || []).length) + '일)을 불러올까요?\n지금 이 기기의 기록은 이 내용으로 바뀝니다.';
+    if (!global.confirm(msg)) return false;
+    BACKUP_KEYS.forEach(function (key) { if (obj.data[key]) global.localStorage.setItem(key, JSON.stringify(obj.data[key])); });
+    return true;
+  }
+  function importSyncCode(text) {
+    var m = String(text || '').match(/#?sync=([A-Za-z0-9_-]+)/);
+    if (!m) { toast('⚠️ 링크를 찾지 못했어요. 받은 링크 전체를 붙여넣어 주세요.'); return; }
+    decodeSync(m[1]).then(function (obj) {
+      if (applyBackupObject(obj, true)) { toast('✅ 학습 기록을 불러왔어요. 화면을 새로 고칩니다.'); global.setTimeout(function () { global.location.reload(); }, 700); }
+    }).catch(function () { toast('⚠️ 링크가 잘렸거나 손상됐어요. 다시 보내 주세요.'); });
+  }
+  // 앱을 #sync= 링크로 열었으면 불러오기
+  function checkSyncHash() {
+    var h = global.location.hash || '';
+    if (h.indexOf('#sync=') !== 0) return;
+    var code = h.slice(6);
+    try { global.history.replaceState(null, '', global.location.pathname + global.location.search); } catch (e) { /* ignore */ }
+    global.setTimeout(function () { importSyncCode('sync=' + code); }, 300);
+  }
+
   function renderBackup() {
-    return '<div class="card kx-backup"><div class="card-title"><span>💾 학습 기록 백업 · 다른 기기로 옮기기</span></div>' +
-      '<p class="kx-muted">기록은 이 브라우저에만 저장돼요. 휴대폰 ↔ PC로 옮기거나 브라우저 데이터를 지우기 전에 백업하세요.</p>' +
-      '<div class="kx-shadow-controls"><button type="button" class="btn btn-primary" data-kx="backup-export">⬇️ 내보내기 (파일 저장)</button>' +
-      '<label class="btn kx-file-btn">⬆️ 가져오기<input type="file" accept=".json,application/json" data-kx="backup-import" hidden /></label></div>' +
-      '<p class="kx-small kx-muted">옮기는 방법: 이 기기에서 내보내기 → 파일을 카카오톡 \'나에게 보내기\'나 메일로 전송 → 다른 기기에서 가져오기</p></div>';
+    var link = speakState.syncLink;
+    return '<div class="card kx-backup"><div class="card-title"><span>🔗 다른 기기로 학습 기록 옮기기</span></div>' +
+      '<p class="kx-muted">기록은 이 기기에만 저장돼요. 휴대폰 ↔ PC로 옮길 때 아래 버튼 하나만 누르면 돼요. 가입이나 로그인은 필요 없어요.</p>' +
+      '<ol class="kx-sync-steps"><li><b>🔗 링크로 보내기</b>를 누르고 카카오톡 \'나에게 보내기\'를 고르세요.</li><li>다른 기기에서 카카오톡의 그 링크를 누르면 끝! 기록이 자동으로 들어가요.</li></ol>' +
+      '<div class="kx-shadow-controls"><button type="button" class="btn btn-primary" data-kx="sync-share">🔗 링크로 보내기</button></div>' +
+      (link ? '<div class="kx-sync-link" id="kx-sync-link"><div class="kx-small">아래 링크가 복사됐어요. 공유 창이 안 떴다면 카카오톡에 직접 붙여넣으세요.</div><textarea readonly rows="3" data-kx="sync-linkbox">' + esc(link) + '</textarea>' +
+        '<button type="button" class="btn btn-sm" data-kx="sync-copy">📋 다시 복사</button></div>' : '') +
+      '<details class="kx-sync-more"><summary>홈 화면 앱(아이폰)이라 링크가 Safari로 열리나요?</summary>' +
+        '<p class="kx-small">홈 화면에 추가한 앱은 Safari와 저장 공간이 따로예요. 받은 링크를 <b>길게 눌러 복사</b>한 뒤, 홈 화면 앱의 이 칸에 붙여넣으세요.</p>' +
+        '<div class="kx-sync-paste"><input type="text" placeholder="받은 링크 붙여넣기" data-kx="sync-paste" /><button type="button" class="btn btn-sm btn-primary" data-kx="sync-paste-go">불러오기</button></div>' +
+      '</details>' +
+      '<details class="kx-sync-more"><summary>💾 파일로 백업하기 (보관용)</summary>' +
+        '<div class="kx-shadow-controls"><button type="button" class="btn" data-kx="backup-export">⬇️ 내보내기 (파일 저장)</button>' +
+        '<label class="btn kx-file-btn">⬆️ 가져오기<input type="file" accept=".json,application/json" data-kx="backup-import" hidden /></label></div>' +
+      '</details>' +
+      '<p class="kx-small kx-muted">🔒 링크 안의 기록은 인터넷 서버로 전송되지 않고, 링크를 연 기기에서만 읽혀요. 링크를 받은 사람은 기록을 볼 수 있으니 나에게만 보내세요.</p></div>';
   }
 
   // ================================================================== HOME
@@ -593,6 +686,9 @@
       }
       else if (kx === 'cancel-diag') { homeState.editingDiag = false; renderHome(); }
       else if (kx === 'backup-export') exportBackup();
+      else if (kx === 'sync-share') shareSyncLink();
+      else if (kx === 'sync-copy') { var ta = panel.querySelector('[data-kx="sync-linkbox"]'); if (ta) { ta.select(); try { (global.navigator.clipboard ? global.navigator.clipboard.writeText(ta.value) : Promise.reject()).then(function () { toast('📋 복사했어요.'); }).catch(function () { doc.execCommand('copy'); toast('📋 복사했어요.'); }); } catch (e2) { /* ignore */ } } }
+      else if (kx === 'sync-paste-go') { var inp = panel.querySelector('[data-kx="sync-paste"]'); importSyncCode(inp && inp.value); }
       else if (kx === 'apply-pattern') { app().setProfile({ target: btn.getAttribute('data-target') }); toast('목표 등급을 적용했습니다.'); }
       else if (kx === 'bank') goBank(btn.getAttribute('data-qid'));
       else if (kx === 'shadow') goSpeak(btn.getAttribute('data-qid'), 'shadow');
@@ -2385,6 +2481,8 @@
 
   function init() {
     watchMicPermission();
+    checkSyncHash();
+    global.addEventListener('hashchange', checkSyncHash);
     var pill = doc.getElementById('overall-progress-badge');
     if (pill && !pill.getAttribute('data-kx-bound')) {
       pill.setAttribute('data-kx-bound', '1');
