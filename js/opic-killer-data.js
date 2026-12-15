@@ -409,6 +409,12 @@ window.OPIC_KILLER = {
       { id: "IL", label: "IL~IM1", desc: "일단 등급만 있으면 돼요 (최소 합격)" },
       { id: "IM2", label: "IM2", desc: "회사·학교 기준 점수가 IM2예요 (가장 흔한 기준)" },
       { id: "IM3", label: "IM3 이상", desc: "IM3~IH가 필요해요" }
+    ],
+    weaks: [
+      { id: "listening", label: "듣기", desc: "Eva 질문을 잘 못 알아들어요" },
+      { id: "speaking", label: "말하기", desc: "외워도 입이 잘 안 떨어져요" },
+      { id: "memory", label: "암기", desc: "외워도 금방 잊어버려요" },
+      { id: "none", label: "잘 모르겠어요", desc: "골고루 연습할게요" }
     ]
   },
 

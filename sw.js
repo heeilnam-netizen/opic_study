@@ -1,5 +1,5 @@
 /* 오프라인 캐시: 앱 파일을 저장해 두고, 네트워크가 되면 새 버전으로 갱신 (stale-while-revalidate) */
-var CACHE = 'opic-study-v9';
+var CACHE = 'opic-study-v10';
 var FILES = [
   './', './index.html', './manifest.webmanifest', './css/styles.css',
   './js/opic-data.js', './js/opic-killer-data.js', './js/speech-engine.js',

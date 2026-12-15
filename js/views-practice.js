@@ -19,6 +19,12 @@
     listensUsed: 0,
     showKeywords: false,
     showScript: false,
+    revealLevel: 0, // 0 = 아무것도 안 보임 → 1 키워드 → 2 영어 원문 → 3 한글 번역
+    ttsWaitTimer: null,
+
+    // 답변 녹음 (음성 인식으로 받아 적고 발화량 채점)
+    rec: null, // { session, state:'recording'|'stopping', start, transcript, interim, srError, heard }
+    recResult: null, // { qid, seconds, words, transcript, feedback, coverage, srUsed, empty }
     showPanic: false,
     showPattern: false,
     patternLevelOverride: null, // null -> follow target grade
@@ -119,6 +125,10 @@
     state.listensUsed = 0;
     state.showKeywords = false;
     state.showScript = false;
+    state.revealLevel = 0;
+    cancelSimRecording();
+    state.recResult = null;
+    if (state.ttsWaitTimer) { global.clearTimeout(state.ttsWaitTimer); state.ttsWaitTimer = null; }
     state.showPanic = false;
     state.showPattern = false;
     state.patternLevelOverride = null;
@@ -176,10 +186,28 @@
       return;
     }
 
-    state.listensUsed += 1;
+    if (state.rec) {
+      if (app.toast) app.toast('녹음 중에는 질문을 다시 들을 수 없어요. 먼저 ■ 답변 끝을 누르세요.');
+      return;
+    }
+    var started = false;
+    if (state.ttsWaitTimer) global.clearTimeout(state.ttsWaitTimer);
+    // 3초 안에 소리가 시작되지 않으면 횟수를 차감하지 않고 안내한다
+    state.ttsWaitTimer = global.setTimeout(function () {
+      state.ttsWaitTimer = null;
+      if (started) return;
+      if (speech.stop) speech.stop();
+      state.isSpeaking = false;
+      if (app.toast) app.toast('🔇 음성이 재생되지 않았어요. 듣기 횟수는 차감하지 않았어요. 휴대폰 무음 모드·볼륨, 영어 음성 설치 여부를 확인하세요.');
+      render();
+    }, 3000);
     speech.speak(text, {
       rate: state.speed,
       onStart: function () {
+        if (started) return;
+        started = true;
+        if (state.ttsWaitTimer) { global.clearTimeout(state.ttsWaitTimer); state.ttsWaitTimer = null; }
+        state.listensUsed += 1; // 실제로 소리가 나기 시작한 뒤에만 차감
         state.isSpeaking = true;
         render();
       },
@@ -188,11 +216,137 @@
         render();
       },
       onError: function (_, msg) {
+        if (state.ttsWaitTimer) { global.clearTimeout(state.ttsWaitTimer); state.ttsWaitTimer = null; }
         state.isSpeaking = false;
-        if (app.toast && msg) app.toast(msg);
+        if (app.toast && msg) app.toast(msg + (started ? '' : ' (듣기 횟수는 차감하지 않았어요)'));
         render();
       }
     });
+    render();
+  }
+
+  // ================= 답변 녹음 (시뮬레이터) =================
+  var simSession = 0;
+  function hasSR() { return !!(global.SpeechRecognition || global.webkitSpeechRecognition); }
+  function simRecSupported() { return hasSR(); }
+
+  function startSimRecording(q) {
+    var app = getApp();
+    if (state.rec) return;
+    if (!hasSR()) {
+      if (app.toast) app.toast('이 브라우저는 음성 인식을 지원하지 않아요. 안드로이드 Chrome 또는 아이폰 Safari에서 열어주세요. 타이머만 사용할 수 있어요.');
+      return;
+    }
+    var speech = getSpeech();
+    if (speech && speech.stop) speech.stop();
+    state.isSpeaking = false;
+    var session = ++simSession;
+    state.recResult = null;
+    state.rec = { session: session, state: 'recording', start: Date.now(), transcript: '', interim: '', srError: '', heard: false, qid: q.id };
+    state.timerSeconds = 0;
+    stopTimer();
+    startTimer(); // render 포함
+    simRecognize(session, '');
+  }
+
+  function simRecognize(session, carry) {
+    var SR = global.SpeechRecognition || global.webkitSpeechRecognition;
+    var r;
+    try {
+      r = new SR();
+      r.lang = 'en-US';
+      r.continuous = true;
+      r.interimResults = true;
+    } catch (e) { abortSimForPermission('start-failed'); return; }
+    var finals = [];
+    function alive() { return state.rec && state.rec.session === session; }
+    r.onspeechstart = function () { if (alive()) { state.rec.heard = true; updateSimLive(); } };
+    r.onresult = function (ev) {
+      if (!alive()) return;
+      var interim = '';
+      for (var i = ev.resultIndex; i < ev.results.length; i++) {
+        var t = ev.results[i][0].transcript.trim();
+        if (ev.results[i].isFinal) finals.push(t); else interim += (interim ? ' ' : '') + t;
+      }
+      state.rec.heard = true;
+      state.rec.transcript = (carry + ' ' + finals.join(' ')).trim();
+      state.rec.interim = interim;
+      updateSimLive();
+    };
+    r.onerror = function (ev) {
+      if (!alive()) return;
+      var code = (ev && ev.error) || 'unknown';
+      if (code === 'aborted' || code === 'no-speech') return;
+      state.rec.srError = code;
+      // 마이크가 막히면 녹음하는 척하지 않고 즉시 멈춘다 (기록도 남기지 않음)
+      if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') abortSimForPermission(code);
+    };
+    r.onend = function () {
+      if (!alive()) return;
+      if (state.rec.state === 'recording') {
+        if (state.rec.srError === 'network') { abortSimForPermission('network'); return; }
+        if (state.rec.interim) { state.rec.transcript = (state.rec.transcript + ' ' + state.rec.interim).trim(); state.rec.interim = ''; }
+        simRecognize(session, state.rec.transcript); // 침묵으로 끊기면 이어서 듣기
+        return;
+      }
+      finishSimRecording(session);
+    };
+    state.rec.recognition = r;
+    try { r.start(); } catch (e) { abortSimForPermission('start-failed'); }
+  }
+
+  function updateSimLive() {
+    var el = doc.getElementById('sim-rec-live');
+    if (!el || !state.rec) return;
+    el.innerHTML = (state.rec.heard ? '🗣️ ' : '🎤 말해 보세요… ') + esc(state.rec.transcript) + ' <span style="color:var(--text-light);">' + esc(state.rec.interim) + '</span>';
+  }
+
+  function stopSimRecording() {
+    var rec = state.rec;
+    if (!rec || rec.state !== 'recording') return;
+    rec.state = 'stopping';
+    rec.seconds = Math.max(1, Math.round((Date.now() - rec.start) / 1000));
+    stopTimer();
+    var session = rec.session;
+    try { rec.recognition && rec.recognition.stop(); } catch (e) { /* ignore */ }
+    // 인식 서버의 마지막 결과를 최대 2.5초 기다린 뒤 채점
+    global.setTimeout(function () { finishSimRecording(session); }, 2500);
+    render();
+  }
+
+  function finishSimRecording(session) {
+    var rec = state.rec;
+    if (!rec || rec.session !== session || rec.state !== 'stopping') return;
+    state.rec = null;
+    var transcript = (rec.transcript + ' ' + (rec.interim || '')).trim();
+    var q = findQuestionById(rec.qid);
+    var killer = global.OPIC_VIEWS_KILLER;
+    var analysis = killer && killer.analyzeAnswer && q ? killer.analyzeAnswer(q, transcript, rec.seconds, true) : { words: (transcript.match(/[A-Za-z']+/g) || []).length, feedback: [], coverage: null };
+    state.recResult = { qid: rec.qid, seconds: rec.seconds, words: analysis.words, transcript: transcript, feedback: analysis.feedback || [], coverage: analysis.coverage, empty: !transcript };
+    if (transcript && killer && killer.logAttempt) killer.logAttempt(rec.qid, rec.seconds, analysis.words);
+    render();
+  }
+
+  function cancelSimRecording() {
+    if (!state.rec) return;
+    var r = state.rec.recognition;
+    state.rec = null;
+    simSession += 1;
+    try { r && (r.abort ? r.abort() : r.stop()); } catch (e) { /* ignore */ }
+    stopTimer();
+  }
+
+  function abortSimForPermission(code) {
+    var app = getApp();
+    cancelSimRecording();
+    state.timerSeconds = 0;
+    state.recResult = null;
+    var msg = code === 'network'
+      ? '🌐 음성 인식 서버에 연결하지 못해 녹음을 멈췄어요. 인터넷 연결을 확인하세요.'
+      : code === 'audio-capture'
+        ? '🎤 마이크를 쓸 수 없어 녹음을 멈췄어요. 다른 앱이 마이크를 쓰고 있는지 확인하세요.'
+        : '🎤 마이크 권한이 막혀 녹음을 멈췄어요. 주소창의 🔒(아이폰은 aA) → 마이크 허용 후 새로고침하세요.';
+    if (app.toast) app.toast(msg);
     render();
   }
 
@@ -310,7 +464,9 @@
         '</div>' +
         (!status.supported
           ? '<div style="width:100%;font-size:0.82rem;color:#b45309;background:#fffbeb;padding:6px 10px;border-radius:6px;">⚠️ ' + esc(status.message) + '</div>'
-          : '') +
+          : (status.voicesLoaded && status.totalVoices > 0 && !status.hasEnglishVoice
+            ? '<div style="width:100%;font-size:0.82rem;color:#b45309;background:#fffbeb;padding:6px 10px;border-radius:6px;">⚠️ 이 기기에서 <b>영어 음성</b>을 찾지 못했어요. 소리가 안 나거나 어색한 발음으로 읽을 수 있어요. 휴대폰 설정 → 텍스트 음성 변환(TTS) / 손쉬운 사용 → 말하기에서 영어(미국) 음성을 설치하세요.</div>'
+            : '')) +
       '</div>'
     );
   }
@@ -397,15 +553,23 @@
         '</div>';
     }
 
+    var lv = state.revealLevel;
     var scriptHtml = '';
-    if (state.showScript) {
+    if (lv >= 2) {
       scriptHtml =
         '<div class="eva-box" style="margin-top:10px;margin-bottom:0;">' +
-          '<div class="eva-label"><span>Eva 질문 원문 &amp; 해석</span><span class="badge badge-neutral">' + esc(q.questionTypeLabel || q.questionType || '') + '</span></div>' +
+          '<div class="eva-label"><span>Eva 질문 원문' + (lv >= 3 ? ' &amp; 해석' : '') + '</span><span class="badge badge-neutral">' + esc(q.questionTypeLabel || q.questionType || '') + '</span></div>' +
           '<p class="eva-text">' + esc(q.evaQuestion) + '</p>' +
-          '<p class="eva-ko">' + esc(q.koreanSummary) + '</p>' +
+          (lv >= 3 ? '<p class="eva-ko">' + esc(q.koreanSummary) + '</p>' : '') +
         '</div>';
     }
+    var revealNames = ['', '🔑 키워드', '📝 영어 원문', '🇰🇷 한글 번역'];
+    var revealBtn = lv < 3
+      ? '<button type="button" class="btn btn-outline-primary" data-action="reveal-next">💡 힌트 ' + (lv + 1) + '/3: ' + revealNames[lv + 1] + ' 보기</button>'
+      : '';
+    var revealSteps = '<div class="sim-reveal-steps">' + [1, 2, 3].map(function (n) {
+      return '<span class="sim-reveal-step' + (lv >= n ? ' is-open' : '') + '">' + revealNames[n] + '</span>';
+    }).join('<span class="sim-reveal-arrow">→</span>') + (lv > 0 ? '<button type="button" class="btn btn-sm" data-action="reveal-reset">🙈 다시 숨기기</button>' : '') + '</div>';
 
     var panicHtml = '';
     if (state.showPanic && q.panicEscape) {
@@ -426,8 +590,8 @@
         '<div class="q-card-header">' +
           '<div class="q-meta">' +
             (headerBadgeText ? '<span class="badge badge-primary">' + esc(headerBadgeText) + '</span>' : '') +
-            '<span class="badge badge-neutral">' + esc(q.topic || '') + '</span>' +
-            '<span class="badge badge-accent">' + esc(q.questionTypeLabel || q.questionType || '') + '</span>' +
+            (lv >= 1 ? '<span class="badge badge-neutral">' + esc(q.topic || '') + '</span>' : '<span class="badge badge-neutral">🔒 주제 숨김</span>') +
+            (lv >= 2 ? '<span class="badge badge-accent">' + esc(q.questionTypeLabel || q.questionType || '') + '</span>' : '') +
           '</div>' +
           '<button type="button" class="btn btn-sm ' + (mastered ? 'btn-success' : '') + '" data-action="toggle-mastered" data-qid="' + esc(q.id) + '">' +
             (mastered ? '✅ 암기 완료' : '☆ 암기 체크') +
@@ -441,10 +605,11 @@
             '<span class="badge ' + (canListenNow() ? 'badge-accent' : 'badge-danger') + '">' + esc(listenStatusText) + '</span>' +
           '</div>' +
           '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px;">' +
-            '<button type="button" class="btn btn-primary" data-action="speak-question" data-text="' + esc(q.evaQuestion) + '"' + listenDisabled + '>' + listenBtnLabel + '</button>' +
-            '<button type="button" class="btn btn-outline-primary" data-action="toggle-keywords">' + (state.showKeywords ? '🔑 키워드 숨기기' : '🔑 키워드 힌트 보기') + '</button>' +
-            '<button type="button" class="btn" data-action="toggle-script">' + (state.showScript ? '📝 원문 숨기기' : '📝 전체 스크립트 + 해석') + '</button>' +
+            '<button type="button" class="btn btn-primary" data-action="speak-question" data-text="' + esc(q.evaQuestion) + '"' + (state.rec ? ' disabled' : listenDisabled) + '>' + listenBtnLabel + '</button>' +
+            (state.isSpeaking ? '<button type="button" class="btn" data-action="stop-speech">⏹ 정지</button>' : '') +
+            revealBtn +
           '</div>' +
+          revealSteps +
           keywordsHtml +
           scriptHtml +
         '</div>' +
@@ -465,10 +630,38 @@
             '<button type="button" class="btn btn-sm btn-outline-primary" data-action="toggle-pattern">' + (state.showPattern ? '🧩 만능패턴 닫기' : '🧩 만능패턴 확인') + '</button>' +
           '</div>' +
         '</div>' +
+        renderSimRecHtml(q) +
         panicHtml +
         patternHtml +
       '</div>'
     );
+  }
+
+  function renderSimRecHtml(q) {
+    var rec = state.rec && state.rec.qid === q.id ? state.rec : null;
+    var res = state.recResult && state.recResult.qid === q.id ? state.recResult : null;
+    var html = '<div class="sim-rec">';
+    if (rec) {
+      html += rec.state === 'stopping'
+        ? '<button type="button" class="btn sim-rec-btn" disabled>⏳ 채점 중…</button>'
+        : '<button type="button" class="btn sim-rec-btn is-recording" data-action="sim-rec-stop">■ 답변 끝</button>';
+      html += '<div class="sim-rec-live" id="sim-rec-live">' + (rec.heard ? '🗣️ ' : '🎤 말해 보세요… ') + esc(rec.transcript) + '</div>';
+    } else {
+      html += '<button type="button" class="btn sim-rec-btn" data-action="sim-rec-start" data-qid="' + esc(q.id) + '"' + (simRecSupported() ? '' : ' disabled') + '>🎙️ 녹음하며 답하기 (발화량 채점)</button>' +
+        (simRecSupported() ? '<span class="sim-rec-tip">질문을 들은 뒤 누르고 말하세요. 타이머도 함께 돌아요.</span>' : '<span class="sim-rec-tip">이 브라우저는 음성 인식을 지원하지 않아 녹음 채점을 쓸 수 없어요.</span>');
+    }
+    if (res && !rec) {
+      if (res.empty) {
+        html += '<div class="sim-rec-result is-empty">🎤 인식된 말이 없어요. 마이크 가까이에서 조금 더 크게 다시 말해 보세요. (기록은 남기지 않았어요)</div>';
+      } else {
+        html += '<div class="sim-rec-result">' +
+          '<div class="sim-rec-stats"><span>⏱ <strong>' + res.seconds + '초</strong></span><span>💬 <strong>' + res.words + '단어</strong></span>' + (res.coverage !== null && res.coverage !== undefined ? '<span>🧩 모범답안 핵심어 <strong>' + res.coverage + '%</strong></span>' : '') + '</div>' +
+          (res.feedback.length ? '<ul class="sim-rec-feedback">' + res.feedback.map(function (f) { return '<li>' + f + '</li>'; }).join('') + '</ul>' : '') +
+          '<details><summary>🎤 인식된 내 답변 보기</summary><p class="sim-rec-text">' + esc(res.transcript) + '</p></details>' +
+        '</div>';
+      }
+    }
+    return html + '</div>';
   }
 
   function renderMockMode() {
@@ -778,6 +971,25 @@
     if (!action) return;
     var app = getApp();
 
+    if (action === 'reveal-next') {
+      state.revealLevel = Math.min(3, state.revealLevel + 1);
+      state.showKeywords = state.revealLevel >= 1;
+      state.showScript = state.revealLevel >= 2;
+      render();
+      return;
+    }
+    if (action === 'reveal-reset') {
+      state.revealLevel = 0; state.showKeywords = false; state.showScript = false;
+      render();
+      return;
+    }
+    if (action === 'sim-rec-start') {
+      var rq = findQuestionById(actionEl.getAttribute('data-qid'));
+      if (rq) startSimRecording(rq);
+      return;
+    }
+    if (action === 'sim-rec-stop') { stopSimRecording(); return; }
+
     if (action === 'switch-mode') {
       resetQuestionUiState();
       state.mode = actionEl.getAttribute('data-mode') || 'mock';
@@ -798,6 +1010,7 @@
       return;
     }
 
+    if (action === 'stop-speech' && state.ttsWaitTimer) { global.clearTimeout(state.ttsWaitTimer); state.ttsWaitTimer = null; }
     if (action === 'stop-speech') {
       if (getSpeech() && getSpeech().stop) getSpeech().stop();
       state.isSpeaking = false;
@@ -1051,6 +1264,7 @@
   }
 
   global.OPIC_VIEWS_PRACTICE = {
+    onLeave: function () { if (state.rec) { cancelSimRecording(); state.timerSeconds = 0; } },
     render: render
   };
 })(window, document);

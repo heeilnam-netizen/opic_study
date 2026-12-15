@@ -48,6 +48,7 @@
   var store = loadStore();
   function save() {
     try { global.localStorage && global.localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) { /* ignore */ }
+    if (typeof refreshHeader === 'function') refreshHeader();
   }
 
   function todayStr(d) {
@@ -167,8 +168,101 @@
     if (app()) app().switchTab('speak');
   }
 
+  // ================================================================== 진도율
+  // 진도율 = 우선 암기 문항 × 5단계 중 통과한 단계 수 (단계별 마스터 기준)
+  function progressInfo() {
+    var ids = [];
+    if (store.diag) {
+      recommendStrategy(store.diag).tiers.forEach(function (t) { ids = ids.concat(t.ids); });
+    } else {
+      ((K().priorityTiers || [])[0] || { ids: [] }).ids.forEach(function (id) { ids.push(id); });
+    }
+    ids = ids.filter(function (id) { return !!findQ(id); });
+    var passed = 0;
+    ids.forEach(function (id) { passed += stagesPassed(id); });
+    var total = ids.length * 5;
+    var mastered = ids.filter(function (id) { return isMastered(id); }).length;
+    return {
+      pct: total ? Math.round(passed / total * 100) : 0,
+      passed: passed, total: total, qCount: ids.length, mastered: mastered,
+      text: '진도율 = 우선 암기 ' + ids.length + '문항 × 5단계 중 ' + passed + '단계 통과 (' + (total ? Math.round(passed / total * 100) : 0) + '%) · 그중 암기 완료 ' + mastered + '문항'
+    };
+  }
+  function refreshHeader() { if (app() && app().updateHeaderStats) app().updateHeaderStats(); }
+
+  // 약점 맞춤 로드맵 안내 (2주 로드맵 탭 맨 위)
+  function roadmapBanner() {
+    if (!store.diag) return '';
+    var rec = recommendStrategy(store.diag);
+    if (!rec.weakInfo.daily.length) return '';
+    return '<div class="card kx-roadmap-weak"><div class="card-title"><span>' + esc(rec.weakInfo.title) + ' — 매일 로드맵에 더하세요</span></div>' +
+      '<ul>' + rec.weakInfo.daily.map(function (d) { return '<li>' + esc(d) + '</li>'; }).join('') + '</ul>' +
+      '<p class="kx-small kx-muted">' + esc(rec.weakInfo.why) + '</p></div>';
+  }
+
+  // ================================================================== 기록 백업 (내보내기·가져오기)
+  var BACKUP_KEYS = ['opic_self_study_v1', 'opic_killer_v1'];
+  function exportBackup() {
+    var dataOut = {};
+    BACKUP_KEYS.forEach(function (k) { try { var v = global.localStorage.getItem(k); if (v) dataOut[k] = JSON.parse(v); } catch (e) { /* ignore */ } });
+    var payload = JSON.stringify({ app: 'opic-self-study', version: 1, exportedAt: new Date().toISOString(), data: dataOut }, null, 1);
+    var blob = new Blob([payload], { type: 'application/json' });
+    var url = URL.createObjectURL(blob);
+    var a = doc.createElement('a');
+    a.href = url;
+    a.download = 'opic-backup-' + todayStr() + '.json';
+    doc.body.appendChild(a);
+    a.click();
+    global.setTimeout(function () { URL.revokeObjectURL(url); if (a.parentNode) a.parentNode.removeChild(a); }, 1000);
+    toast('💾 백업 파일을 저장했어요. 다른 기기에서 \'가져오기\'로 불러오세요.');
+  }
+  function importBackup(file) {
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      var obj;
+      try { obj = JSON.parse(String(reader.result)); } catch (e) { toast('⚠️ 백업 파일을 읽을 수 없어요. 이 앱에서 내보낸 .json 파일인지 확인하세요.'); return; }
+      if (!obj || obj.app !== 'opic-self-study' || !obj.data) { toast('⚠️ 이 앱의 백업 파일이 아니에요.'); return; }
+      if (!global.confirm('지금 기기의 학습 기록을 백업 파일(' + String(obj.exportedAt || '').slice(0, 10) + ') 내용으로 바꿀까요?')) return;
+      BACKUP_KEYS.forEach(function (k) { if (obj.data[k]) global.localStorage.setItem(k, JSON.stringify(obj.data[k])); });
+      toast('✅ 학습 기록을 불러왔어요. 화면을 새로 고칩니다.');
+      global.setTimeout(function () { global.location.reload(); }, 800);
+    };
+    reader.readAsText(file);
+  }
+  function renderBackup() {
+    return '<div class="card kx-backup"><div class="card-title"><span>💾 학습 기록 백업 · 다른 기기로 옮기기</span></div>' +
+      '<p class="kx-muted">기록은 이 브라우저에만 저장돼요. 휴대폰 ↔ PC로 옮기거나 브라우저 데이터를 지우기 전에 백업하세요.</p>' +
+      '<div class="kx-shadow-controls"><button type="button" class="btn btn-primary" data-kx="backup-export">⬇️ 내보내기 (파일 저장)</button>' +
+      '<label class="btn kx-file-btn">⬆️ 가져오기<input type="file" accept=".json,application/json" data-kx="backup-import" hidden /></label></div>' +
+      '<p class="kx-small kx-muted">옮기는 방법: 이 기기에서 내보내기 → 파일을 카카오톡 \'나에게 보내기\'나 메일로 전송 → 다른 기기에서 가져오기</p></div>';
+  }
+
   // ================================================================== HOME
   var homeState = { editingDiag: false };
+
+  // 약점별 맞춤: 오늘 할 일·플랜·로드맵에 비중을 더한다
+  var WEAK_PLANS = {
+    listening: {
+      title: '👂 듣기 약점 맞춤',
+      value: '유형 판별 + 듣기 시뮬레이터',
+      why: '질문을 다 알아들을 필요는 없어요. 주제 단어와 시제 단서만 잡아 "무슨 유형인지"만 맞히면 외운 답으로 연결됩니다. 매일 유형 판별 20문제와 텍스트 없는 듣기 3문항을 추가했어요.',
+      daily: ['🎯 유형 판별 20문제 (텍스트 숨김)', '🎧 시뮬레이터 돌발 드릴 3문항 — 키워드 힌트 전에 2번만 듣기', '🐢 0.75x로 들은 뒤 1.0x로 다시 듣기']
+    },
+    speaking: {
+      title: '🗣️ 말하기 약점 맞춤',
+      value: '단계별 마스터 + 녹음',
+      why: '눈으로 읽는 것과 입으로 말하는 것은 완전히 달라요. 한 문장씩 소리 내어 따라 하고, 녹음해서 발화 시간을 늘려 가세요.',
+      daily: ['🪜 단계별 마스터 2문항 (1→3단계)', '🎙️ 녹음 & 발화량 측정 1회 (목표 시간 채우기)']
+    },
+    memory: {
+      title: '🧠 암기 약점 맞춤',
+      value: '빈칸 테스트 + 잠자리 복습',
+      why: '읽기만 하면 금방 잊혀요. 꺼내 보는 연습(빈칸·5단계)을 하루 간격으로 반복하고, 자기 전 10분 복습을 더했어요.',
+      daily: ['✍️ 어제 외운 문항 빈칸 테스트', '🌙 자기 전 잠자리 복습 (꺼내 말하기 10분)']
+    },
+    none: { title: '', value: '', why: '', daily: [] }
+  };
 
   function recommendStrategy(diag) {
     var level = Number(diag.level);
@@ -206,8 +300,11 @@
       r.dailyMinutes = '하루 40분~1시간';
     }
     if (goal === 'IL') r.tierCount = Math.min(r.tierCount, 2);
+    r.weak = diag.weak || 'none';
+    r.weakInfo = WEAK_PLANS[r.weak] || WEAK_PLANS.none;
     r.tiers = tiers.slice(0, r.tierCount);
     r.plan = buildPlan(daysLeft, goal);
+    if (r.weakInfo.daily.length) r.plan.unshift({ title: r.weakInfo.title + ' (매일 추가)', items: r.weakInfo.daily });
     return r;
   }
 
@@ -262,10 +359,17 @@
       var sq = (sl.qids || []).filter(function (id) { return findQ(id); })[0];
       if (sq) tasks.unshift({ icon: '🌅', text: '아침 확인: 어젯밤 들은 ' + sl.qids.length + '문항 빈칸 테스트 (' + findQ(sq).topic + ' 부터)', action: 'sleepcheck', qid: sq });
     }
-    tasks.push({ icon: '🌙', text: '자기 전: 잠자리 복습 (꺼내 말하기 10분 → 들으며 잠들기)', action: 'sleep' });
+    tasks.push({ icon: '🌙', text: (weak === 'memory' ? '[암기 약점] ' : '') + '자기 전: 잠자리 복습 (꺼내 말하기 10분 → 들으며 잠들기)', action: 'sleep' });
     var grammar = (K().grammar || []).filter(function (g) { return !store.grammarDone[g.id]; })[0];
     if (grammar) tasks.push({ icon: '🧠', text: '만능 문법 #' + grammar.rank + ' ' + grammar.title + ' (퀴즈 통과하기)', action: 'grammar', gid: grammar.id });
-    tasks.push({ icon: '🎯', text: '질문 유형 판별 훈련 10문제 (텍스트 없이 듣고 유형 맞히기)', action: 'typedrill' });
+    var weak = rec.weak || 'none';
+    if (weak === 'listening') {
+      tasks.unshift({ icon: '🎯', text: '[듣기 약점] 질문 유형 판별 20문제 — 텍스트 없이 듣고 유형 맞히기', action: 'typedrill' });
+      tasks.splice(1, 0, { icon: '🎧', text: '[듣기 약점] 시뮬레이터 돌발 드릴 3문항 — 힌트 없이 2번만 듣고 답하기', action: 'sim-unexp' });
+    } else {
+      tasks.push({ icon: '🎯', text: '질문 유형 판별 훈련 10문제 (텍스트 없이 듣고 유형 맞히기)', action: 'typedrill' });
+    }
+    if (weak === 'speaking' && nextQs[0]) tasks.splice(1, 0, { icon: '🎙️', text: '[말하기 약점] 녹음 & 발화량 측정: ' + findQ(nextQs[0]).topic + ' (목표 시간 채우기)', action: 'record', qid: nextQs[0] });
     if (unmastered.length === 0 && tierIds.length) {
       tasks.push({ icon: '🎧', text: '우선 암기 문항 모두 완료! 15문항 모의고사로 실전 점검', action: 'mock' });
     } else if (nextQs[0]) {
@@ -288,12 +392,13 @@
     return '' +
       '<div class="card kx-diag">' +
         '<div class="card-title"><span>🩺 30초 실력 진단 → 나만의 합격 전략 추천</span></div>' +
-        '<p class="kx-muted">3가지만 고르면 시험장 난이도 선택, 외울 답변 길이, 우선 암기할 문항, 남은 기간에 맞는 플랜을 바로 추천해 드립니다.</p>' +
+        '<p class="kx-muted">4가지만 고르면 시험장 난이도 선택, 외울 답변 길이, 우선 암기할 문항, 남은 기간에 맞는 플랜을 바로 추천해 드립니다.</p>' +
         '<form id="kx-diag-form">' +
           '<div class="kx-q">① 지금 내 영어 실력은?</div><div class="kx-options">' + opts(dg.levels, 'level', cur.level || '0') + '</div>' +
           '<div class="kx-q">② 필요한 등급은?</div><div class="kx-options">' + opts(dg.goals, 'goal', cur.goal || 'IM2') + '</div>' +
           '<div class="kx-q">③ 시험 날짜는?</div>' +
           '<input type="date" name="examDate" class="kx-date" value="' + esc(defaultDate) + '" required />' +
+          '<div class="kx-q">④ 가장 약한 부분은?</div><div class="kx-options">' + opts(dg.weaks || [], 'weak', cur.weak || 'none') + '</div>' +
           '<div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">' +
             '<button type="submit" class="btn btn-primary">✨ 내 합격 전략 받기</button>' +
             (store.diag ? '<button type="button" class="btn" data-kx="cancel-diag">취소</button>' : '') +
@@ -311,7 +416,7 @@
       '<p>영어를 거의 못 해도 괜찮습니다. <strong>시험 구조 + 만능 문법·문장 + 외운 답변 재활용</strong>이 OPIc 최단 합격 공식입니다. 아래 추천 순서대로만 따라오세요.</p></div>';
 
     if (!store.diag || homeState.editingDiag) {
-      panel.innerHTML = head + renderDiagForm() + renderHowItWorks() + renderMobileTips() + renderExamDay();
+      panel.innerHTML = head + renderDiagForm() + renderHowItWorks() + renderMobileTips() + renderExamDay() + renderBackup();
       return;
     }
 
@@ -326,11 +431,13 @@
     var stats = '' +
       '<div class="kx-stats">' +
         '<div class="kx-stat kx-stat-main"><span>시험까지</span><strong>' + esc(ddayText) + '</strong><small>' + esc(store.diag.examDate || '') + '</small></div>' +
+        '<div class="kx-stat kx-stat-prog" title="' + esc(progressInfo().text) + '"><span>📈 진도율</span><strong>' + progressInfo().pct + '%</strong><small>' + progressInfo().passed + '/' + progressInfo().total + '단계</small></div>' +
         '<div class="kx-stat"><span>🔥 연속 학습</span><strong>' + getStreak() + '일</strong></div>' +
         '<div class="kx-stat"><span>🧩 암기 완료</span><strong>' + progress.masteredQuestionIds.length + '문항</strong></div>' +
         '<div class="kx-stat"><span>🧠 문법 마스터</span><strong>' + grammarDone + '/' + grammarTotal + '</strong></div>' +
         '<div class="kx-stat"><span>🎯 유형 판별 정답률</span><strong>' + typeAcc + '</strong></div>' +
-      '</div>';
+      '</div>' +
+      '<p class="kx-small kx-muted kx-prog-note">📈 ' + esc(progressInfo().text) + '. 단계별 마스터에서 한 단계를 통과할 때마다 올라가요.</p>';
 
     var p = app() ? app().getProfile() : {};
     var patternApplied = (rec.pattern === 'IM2' && p.target === 'IM2') || (rec.pattern !== 'IM2' && p.target !== 'IM2');
@@ -342,6 +449,7 @@
           '<div class="kx-strat-item"><div class="kx-strat-label">외울 답변 길이</div><div class="kx-strat-value">' + (rec.pattern === 'IM2' ? 'IM2 짧은 패턴' : 'IM3/IH 긴 패턴') + '</div><p>' + esc(rec.patternWhy) + '</p>' +
             (patternApplied ? '<span class="badge badge-success">✔ 상단 설정에 적용됨</span>' : '<button type="button" class="btn btn-sm btn-primary" data-kx="apply-pattern" data-target="' + esc(rec.pattern) + '">상단 목표 등급에 적용</button>') + '</div>' +
           '<div class="kx-strat-item"><div class="kx-strat-label">Background Survey</div><div class="kx-strat-value">국룰 서베이</div><p>일 경험 없음 · 학생 아님 · 혼자 거주 + 여가/취미/운동/휴가 12개 조합. 그대로 클릭하면 외운 답변 범위 안에서 출제됩니다.</p><button type="button" class="btn btn-sm" data-kx="goto" data-tab="cram">클릭 가이드 보기 →</button></div>' +
+          (rec.weakInfo.title ? '<div class="kx-strat-item kx-strat-weak"><div class="kx-strat-label">' + esc(rec.weakInfo.title) + '</div><div class="kx-strat-value">' + esc(rec.weakInfo.value) + '</div><p>' + esc(rec.weakInfo.why) + '</p><button type="button" class="btn btn-sm" data-kx="goto" data-tab="roadmap">로드맵에서 보기 →</button></div>' : '') +
           '<div class="kx-strat-item"><div class="kx-strat-label">학습 플랜</div><div class="kx-strat-value">' + esc(rec.planName) + '</div><p>권장 학습 시간: ' + esc(rec.dailyMinutes) + '. 우선 암기 ' + rec.tiers.reduce(function (n, t) { return n + t.ids.length; }, 0) + '문항에 집중하세요.</p></div>' +
         '</div>' +
       '</div>';
@@ -387,7 +495,7 @@
         }).join('') +
       '</div>';
 
-    panel.innerHTML = head + stats + strategy + todayHtml + planHtml + tierHtml + renderHowItWorks() + renderMobileTips() + renderExamDay();
+    panel.innerHTML = head + stats + strategy + todayHtml + planHtml + tierHtml + renderHowItWorks() + renderMobileTips() + renderExamDay() + renderBackup();
   }
 
   function renderHowItWorks() {
@@ -455,7 +563,8 @@
         var level = (f.querySelector('input[name="level"]:checked') || {}).value || '0';
         var goal = (f.querySelector('input[name="goal"]:checked') || {}).value || 'IM2';
         var examDate = f.querySelector('input[name="examDate"]').value || todayStr();
-        store.diag = { level: level, goal: goal, examDate: examDate };
+        var weak = (f.querySelector('input[name="weak"]:checked') || {}).value || 'none';
+        store.diag = { level: level, goal: goal, examDate: examDate, weak: weak };
         save();
         homeState.editingDiag = false;
         var rec = recommendStrategy(store.diag);
@@ -466,6 +575,7 @@
       }
     });
     panel.addEventListener('change', function (e) {
+      if (e.target && e.target.getAttribute('data-kx') === 'backup-import') { importBackup(e.target.files && e.target.files[0]); e.target.value = ''; return; }
       var key = e.target && e.target.getAttribute('data-kx-check');
       if (key) {
         store.examChecks[key] = e.target.checked;
@@ -482,6 +592,7 @@
         installPrompt.userChoice.then(function () { installPrompt = null; renderHome(); }, function () {});
       }
       else if (kx === 'cancel-diag') { homeState.editingDiag = false; renderHome(); }
+      else if (kx === 'backup-export') exportBackup();
       else if (kx === 'apply-pattern') { app().setProfile({ target: btn.getAttribute('data-target') }); toast('목표 등급을 적용했습니다.'); }
       else if (kx === 'bank') goBank(btn.getAttribute('data-qid'));
       else if (kx === 'shadow') goSpeak(btn.getAttribute('data-qid'), 'shadow');
@@ -496,6 +607,8 @@
         else if (action === 'cloze') goSpeak(qid, 'cloze');
         else if (action === 'sleepcheck') goSpeak(null, 'sleep');
         else if (action === 'sleep') goSpeak(null, 'sleep');
+        else if (action === 'record') goSpeak(qid, 'record');
+        else if (action === 'sim-unexp') app().switchTab('practice', { mode: 'unexpected' });
         else if (action === 'grammar') { killerState.sub = 'grammar'; killerState.focusGrammar = btn.getAttribute('data-gid'); app().switchTab('killer'); }
         else if (action === 'typedrill') { killerState.sub = 'typedrill'; app().switchTab('killer'); }
         else if (action === 'mock') app().switchTab('practice', { mode: 'mock' });
@@ -651,7 +764,7 @@
         '<div class="kx-drill-score">이번 세션 <strong>' + d.sessionCorrect + '/' + d.sessionTotal + '</strong> · 누적 정답률 <strong>' + accAll + '%</strong> (' + store.typeStats.total + '문제)</div>' +
       '</div>' +
       '<div class="card kx-drill">' +
-        '<div class="card-title"><span>문제 ' + (d.idx + 1) + ' · <span class="badge badge-neutral">' + esc(q.topic) + '</span></span>' +
+        '<div class="card-title"><span>문제 ' + (d.idx + 1) + (textVisible ? ' · <span class="badge badge-neutral">' + esc(q.topic) + '</span>' : ' · <span class="badge badge-neutral">주제 숨김</span>') + '</span>' +
           '<label class="kx-inline"><input type="checkbox" data-kx="drill-showtext"' + (d.showText ? ' checked' : '') + ' /> 텍스트 보면서 (초보용)</label></div>' +
         '<div class="kx-drill-play"><button type="button" class="btn btn-primary" data-kx="say" data-text="' + esc(q.en) + '">🔊 Eva 질문 듣기</button>' +
           '<button type="button" class="btn" data-kx="say-slow" data-text="' + esc(q.en) + '">🐢 0.75x 느리게</button></div>' +
@@ -1823,10 +1936,8 @@
         speakState.recorder.media = rec;
       }).catch(function () {
         if (session !== recSession) return;
-        if (speakState.recorder) speakState.recorder.useAudio = false;
         speakState.micBlocked = true;
-        toast('마이크 권한이 거부되었습니다. 아래 안내대로 허용한 뒤 새로고침해 주세요.');
-        if (!useSR) stopRecording();
+        abortForPermission();
       });
     }
     if (wasPlaying) global.setTimeout(begin, 350);
@@ -1900,7 +2011,10 @@
       if (!alive()) return;
       var code = (ev && ev.error) || 'unknown';
       if (code !== 'aborted') speakState.srError = code;
-      if (code === 'not-allowed' || code === 'service-not-allowed') speakState.micBlocked = true;
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        speakState.micBlocked = true;
+        abortForPermission();
+      }
     };
     r.onend = function () {
       if (!alive()) return;
@@ -1955,6 +2069,20 @@
     // 인식 서버의 마지막 결과를 최대 2.5초까지 기다린 뒤 채점
     global.setTimeout(function () { finishRecording(session); }, 2500);
     if (!rec.waiting.sr && !rec.waiting.audio) global.setTimeout(function () { finishRecording(session); }, 300);
+  }
+
+  // 마이크 권한이 막히면 녹음하는 척하지 않고 즉시 멈춘다. 빈 기록도 남기지 않는다.
+  function abortForPermission() {
+    if (!speakState.recorder) return;
+    cancelRecording();
+    speakState.stepResult = null;
+    speakState.analysis = null;
+    speakState.transcript = '';
+    speakState.interim = '';
+    toast('🎤 마이크 권한이 막혀 녹음을 멈췄어요. 아래 안내대로 허용한 뒤 새로고침해 주세요.');
+    if (app() && app().getActiveTab() === 'speak') renderSpeak();
+    var help = doc.querySelector('#panel-speak .kx-mic-help.is-blocked');
+    if (help && help.scrollIntoView) help.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
   // 채점 없이 녹음 취소 (문항·레벨을 바꿀 때)
@@ -2059,6 +2187,10 @@
     return res;
   }
 
+  // 빈칸 비교용: 대소문자·따옴표 모양·앞뒤 구두점·공백 차이는 무시
+  function normBlank(t) {
+    return String(t || '').toLowerCase().replace(/[’‘`´]/g, "'").replace(/[^a-z0-9' ]/g, ' ').replace(/^'+|'+$/g, '').replace(/\s+/g, ' ').trim();
+  }
   function gradeCloze() {
     var inputs = doc.querySelectorAll('#panel-speak .kx-blank');
     var values = [];
@@ -2067,7 +2199,7 @@
     for (var i = 0; i < inputs.length; i++) {
       var v = inputs[i].value.trim();
       var ans = inputs[i].getAttribute('data-answer');
-      var ok = v.toLowerCase().replace(/[’]/g, "'") === ans.toLowerCase();
+      var ok = normBlank(v) === normBlank(ans);
       values.push(v);
       results.push(ok);
       if (ok) correct += 1;
@@ -2253,6 +2385,12 @@
 
   function init() {
     watchMicPermission();
+    var pill = doc.getElementById('overall-progress-badge');
+    if (pill && !pill.getAttribute('data-kx-bound')) {
+      pill.setAttribute('data-kx-bound', '1');
+      pill.style.cursor = 'pointer';
+      pill.addEventListener('click', function () { toast('📈 ' + progressInfo().text); });
+    }
     if (doc.addEventListener) doc.addEventListener('visibilitychange', function () {
       if (doc.visibilityState === 'hidden' && !speakState.recorder) releaseMicNow();
     });
@@ -2270,6 +2408,14 @@
     init: init,
     renderAll: renderAll,
     onTabShown: onTabShown,
-    markStudied: markStudied
+    markStudied: markStudied,
+    progressInfo: progressInfo,
+    roadmapBanner: roadmapBanner,
+    analyzeAnswer: function (q, transcript, seconds, srUsed) { return analyzeAnswer(q, transcript, seconds, srUsed); },
+    logAttempt: function (qid, seconds, words) {
+      store.records.push({ date: todayStr(), qid: qid, seconds: seconds, words: words, sim: true });
+      if (store.records.length > 60) store.records = store.records.slice(-60);
+      markStudied(); save();
+    }
   };
 })(window, document);

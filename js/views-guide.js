@@ -6,6 +6,8 @@
   var state = {
     bankCategory: 'all',
     bankTopic: 'all',
+    bankLimit: 10, // 한 번에 보여줄 카드 수 (스크롤이 너무 길어지지 않게)
+    bankSig: '',
     bankSearch: '',
     bankOnlyUnmastered: false,
     bankSpeechRate: 1.0,
@@ -557,10 +559,22 @@
       })
       .join('');
 
+    // 필터가 바뀌면 다시 10개부터
+    var sig = [state.bankCategory, state.bankTopic, state.bankSearch, state.bankOnlyUnmastered].join('|');
+    if (sig !== state.bankSig) { state.bankSig = sig; state.bankLimit = 10; }
+    if (options && options.questionId) {
+      for (var fi = 0; fi < filtered.length; fi++) {
+        if (filtered[fi].id === options.questionId) { state.bankLimit = Math.max(state.bankLimit, fi + 1); break; }
+      }
+    }
+    var shown = filtered.slice(0, state.bankLimit);
+    var restCount = filtered.length - shown.length;
     var cardsHtml = filtered.length
-      ? filtered.map(function (q) {
+      ? '<div class="bank-count">총 <strong>' + filtered.length + '</strong>문항 중 ' + shown.length + '개 표시 · 위의 분류·주제·검색으로 좁혀 보세요</div>' +
+        shown.map(function (q) {
           return buildQuestionCardHtml(q, !!masteredSet[q.id]);
-        }).join('')
+        }).join('') +
+        (restCount > 0 ? '<div class="bank-more-wrap"><button type="button" class="btn btn-primary" id="bank-more-btn">⬇️ ' + Math.min(10, restCount) + '개 더 보기 (남은 ' + restCount + '개)</button></div>' : '')
       : '<div class="card" style="text-align:center;color:var(--text-muted);padding:32px;">조건에 맞는 질문이 없습니다. 필터나 검색어를 변경해 보세요.</div>';
 
     panel.innerHTML =
@@ -602,6 +616,13 @@
       '<div id="bank-question-list">' + cardsHtml + '</div>';
 
     bindBankEvents(panel);
+    var moreBtn = document.getElementById('bank-more-btn');
+    if (moreBtn) moreBtn.addEventListener('click', function () {
+      var y = window.scrollY;
+      state.bankLimit += 10;
+      renderBank();
+      window.scrollTo(0, y);
+    });
 
     if (options && options.questionId) {
       var targetEl = document.getElementById('question-card-' + options.questionId);
@@ -975,6 +996,7 @@
         '<h2>📅 2주(14일) 하루 30~45분 학습 로드맵</h2>' +
         '<p>1주차는 서베이·돌발 만능 스토리 완성, 2주차는 롤플레이·고급·실전 모의고사로 IM2~IH를 굳힙니다.</p>' +
       '</div>' +
+      (window.OPIC_VIEWS_KILLER && window.OPIC_VIEWS_KILLER.roadmapBanner ? window.OPIC_VIEWS_KILLER.roadmapBanner() : '') +
 
       '<div class="card roadmap-summary">' +
         '<div>' +

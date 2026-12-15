@@ -114,15 +114,52 @@
     return map;
   }
 
+  // ===== 한국어 조사 자동 맞춤 =====
+  // 템플릿의 '{{slot}}을' 처럼 슬롯 뒤에 붙은 조사를, 실제로 들어간 단어의 받침에 맞게 고친다.
+  // (예: '학교 공부' + '을' → '학교 공부를', '직장 생활' + '를' → '직장 생활을')
+  var JOSA_RE = /^(으로|이라서|이에요|이고|을|를|이|가|은|는|과|와|로)(?![가-힣])/;
+  var JOSA_RE_LOOSE = /^(으로|이라서|이에요|이고|을|를|은|는|과|와|로)/;
+  function hangulBatchim(word) {
+    var ch = String(word).trim().slice(-1);
+    var code = ch.charCodeAt(0) - 0xAC00;
+    if (code < 0 || code > 11171) return null; // 한글이 아니면 판단하지 않음
+    return code % 28; // 0 = 받침 없음, 8 = ㄹ 받침
+  }
+  function fitJosa(word, josa) {
+    var b = hangulBatchim(word);
+    if (b === null) return josa;
+    var has = b !== 0;
+    var pairs = { '을': ['을', '를'], '를': ['을', '를'], '이': ['이', '가'], '가': ['이', '가'], '은': ['은', '는'], '는': ['은', '는'], '과': ['과', '와'], '와': ['과', '와'], '이고': ['이고', '고'], '이라서': ['이라서', '라서'], '이에요': ['이에요', '예요'] };
+    if (josa === '으로' || josa === '로') return has && b !== 8 ? '으로' : '로';
+    var pr = pairs[josa];
+    return pr ? (has ? pr[0] : pr[1]) : josa;
+  }
+  function slotJosa(key, val, rest) {
+    // 한국어 슬롯(이름이 Ko로 끝남)만 조사를 맞춘다
+    if (!/Ko$/.test(key) || !val) return null;
+    var m = rest.match(JOSA_RE) || rest.match(JOSA_RE_LOOSE);
+    if (!m) return null;
+    return { from: m[1], to: fitJosa(val, m[1]) };
+  }
+
   function resolvePattern(templateStr, profileOverride) {
     if (!templateStr) return '';
     var map = getTokenMap(profileOverride);
-    return String(templateStr).replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, function (_, key) {
-      if (Object.prototype.hasOwnProperty.call(map, key) && map[key] != null) {
-        return String(map[key]);
-      }
-      return '';
-    });
+    var raw = String(templateStr);
+    var out = '';
+    var lastIdx = 0;
+    var regex = /\{\{([a-zA-Z0-9_]+)\}\}/g;
+    var match;
+    while ((match = regex.exec(raw)) !== null) {
+      out += raw.slice(lastIdx, match.index);
+      var key = match[1];
+      var val = Object.prototype.hasOwnProperty.call(map, key) && map[key] != null ? String(map[key]) : '';
+      out += val;
+      lastIdx = regex.lastIndex;
+      var j = slotJosa(key, val, raw.slice(lastIdx));
+      if (j) { out += j.to; lastIdx += j.from.length; regex.lastIndex = lastIdx; }
+    }
+    return out + raw.slice(lastIdx);
   }
 
   function resolvePatternHtml(templateStr, profileOverride) {
@@ -142,6 +179,8 @@
         result += '<span class="slot-highlight">' + escapeHtml(val) + '</span>';
       }
       lastIdx = regex.lastIndex;
+      var jh = slotJosa(key, val, raw.slice(lastIdx));
+      if (jh) { result += escapeHtml(jh.to); lastIdx += jh.from.length; regex.lastIndex = lastIdx; }
     }
     result += escapeHtml(raw.slice(lastIdx));
     return result;
@@ -248,6 +287,8 @@
       }
     }
 
+    var kInfo = global.OPIC_VIEWS_KILLER && global.OPIC_VIEWS_KILLER.progressInfo ? global.OPIC_VIEWS_KILLER.progressInfo() : null;
+    if (kInfo) pct = kInfo.pct;
     if (pctEl) pctEl.textContent = pct + '%';
     if (masteredEl) masteredEl.textContent = state.progress.masteredQuestionIds.length + '개';
   }
@@ -387,6 +428,7 @@
     var validTabs = ['home', 'cram', 'killer', 'bank', 'speak', 'practice', 'roadmap'];
     if (validTabs.indexOf(normalized) === -1) normalized = 'home';
 
+    if (activeTab === 'practice' && normalized !== 'practice' && global.OPIC_VIEWS_PRACTICE && global.OPIC_VIEWS_PRACTICE.onLeave) global.OPIC_VIEWS_PRACTICE.onLeave();
     activeTab = normalized;
 
     if (global.OPIC_SPEECH && typeof global.OPIC_SPEECH.stop === 'function') {
